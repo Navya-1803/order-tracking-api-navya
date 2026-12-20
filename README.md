@@ -72,7 +72,7 @@ uvicorn tracking_api.main:app --reload --app-dir src
 - [x] M3 - Order Endpoints
 - [x] M4 - Settings and API Key Security
 - [x] M5 - Centralized Error Handling
-- [ ] M6 - Async Courier Tracking
+- [x] M6 - Async Courier Tracking
 - [ ] M7 - Fake Courier Server
 - [ ] M8 - Signed Webhooks
 - [ ] M9 - API Verification
@@ -240,3 +240,58 @@ Implemented a consistent JSON error response format across the API.
 Verified HTTP 401, 404, 409, 422 and 500 error responses.
 Verified request IDs in response headers and error bodies.
 
+## M6 - Async Fan-out to Couriers
+
+### Objective
+
+Implemented asynchronous integration with three courier services:
+- SwiftKart
+- DashLine
+- BluePost
+
+### Features
+
+- Added GET /v1/orders/{order_id}/tracking.
+- Integrated httpx.AsyncClient for asynchronous HTTP communication.
+- Created one shared HTTP client using FastAPI lifespan.
+- Used asyncio.gather() to execute courier requests concurrently.
+- Used return_exceptions=True to prevent one courier failure from stopping other requests.
+- Configured a 2-second timeout for each courier.
+- Used asyncio.Semaphore to limit concurrent requests.
+- Implemented partial results when one or more courier services fail.
+- Added X-Partial-Result response header.
+
+### Timing Evidence
+
+Expected courier response times:
+
+| Courier | Response time |
+|---|---:|
+| SwiftKart | 0.6 seconds |
+| DashLine | 0.7 seconds |
+| BluePost | 0.5 seconds |
+
+| Execution method | Expected total time |
+|---|---:|
+| Sequential requests | Approximately 1.8 seconds |
+| Concurrent requests | Approximately 0.7 seconds |
+
+Concurrent execution takes approximately as long as the slowest courier,
+rather than the sum of all three response times.
+
+These are theoretical timing estimates based on the workbook's
+courier response times, not measured benchmark results.
+
+### Manual Verification
+
+Run:
+
+python src/tests/manual_m6_courier_fanout.py
+
+Verified:
+- Order creation.
+- Tracking endpoint.
+- Successful courier responses.
+- Partial results.
+- Courier timeout handling.
+- X-Partial-Result header.
