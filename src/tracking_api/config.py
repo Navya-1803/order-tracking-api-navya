@@ -1,19 +1,30 @@
-
 from functools import lru_cache
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
-    """
-    Application settings loaded from environment variables
-    or a local .env file.
-    """
 
+    # API security
     api_keys: str = "key-123"
 
+    # Courier configuration
     courier_timeout_seconds: float = 2.0
+    max_concurrent_courier_requests: int = 3
 
+    swiftkart_url: str = (
+        "http://127.0.0.1:9001/couriers/swiftkart/tracking"
+    )
+
+    dashline_url: str = (
+        "http://127.0.0.1:9001/couriers/dashline/tracking"
+    )
+
+    bluepost_url: str = (
+        "http://127.0.0.1:9001/couriers/bluepost/tracking"
+    )
+
+    # Webhook configuration for M8
     webhook_secret: str = "local-development-secret"
 
     model_config = SettingsConfigDict(
@@ -25,22 +36,21 @@ class Settings(BaseSettings):
 
     @property
     def allowed_api_keys(self) -> list[str]:
-        """Convert comma-separated API keys into a list."""
-
         return [
             key.strip()
             for key in self.api_keys.split(",")
             if key.strip()
         ]
 
+    @property
+    def courier_urls(self) -> dict[str, str]:
+        return {
+            "swiftkart": self.swiftkart_url,
+            "dashline": self.dashline_url,
+            "bluepost": self.bluepost_url,
+        }
+
 
 @lru_cache
 def get_settings() -> Settings:
-    """
-    Return a cached Settings instance.
-
-    The same configuration object is reused
-    throughout the application.
-    """
-
     return Settings()

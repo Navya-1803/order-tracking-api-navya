@@ -1,15 +1,15 @@
+import asyncio
+from contextlib import asynccontextmanager
 
-from fastapi import (
-    APIRouter,
-    Depends,
-    FastAPI,
-    Query,
-    Response,
-    status,
-)
+import httpx
+
+from fastapi import APIRouter, Depends, FastAPI, Request, Response
 from fastapi.responses import JSONResponse
 
 from tracking_api.config import get_settings
+from tracking_api.courier_service import (
+    get_tracking_from_all_couriers,
+)
 from tracking_api.deps import (
     get_repository,
     require_api_key,
@@ -18,150 +18,160 @@ from tracking_api.error_handlers import (
     register_exception_handlers,
 )
 from tracking_api.middleware import request_id_middleware
-from tracking_api.models import (
-    OrderCreate,
-    OrderResponse,
-)
+from tracking_api.models import OrderCreate, OrderResponse
 from tracking_api.repository import OrderRepository
+
+
+settings = get_settings()
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+
+    app.state.http_client = httpx.AsyncClient()
+
+    app.state.courier_semaphore = asyncio.Semaphore(
+        settings.max_concurrent_courier_requests
+    )
+
+    yield
+
+    await app.state.http_client.aclose()
 
 
 app = FastAPI(
     title="Unified Order Tracking API",
     description=(
-        "A central API for managing e-commerce orders "
-        "and tracking shipments across multiple courier partners."
+        "An API that integrates multiple courier services "
+        "to provide unified order tracking."
     ),
-    version="0.1.0",
+    version="0.6.0",
+    lifespan=lifespan,
 )
 
-
-# Application-wide repository.
 app.state.repository = OrderRepository()
 
-
-# Register request ID middleware.
 app.middleware("http")(request_id_middleware)
 
-
-# Register centralized exception handlers.
 register_exception_handlers(app)
 
 
-# Protect all versioned endpoints with API key authentication.
+@app.get("/health")
+def health_check():
+    return {
+        "status": "ok",
+        "version": "0.6.0",
+    }
+
+
 router = APIRouter(
     prefix="/v1",
     dependencies=[Depends(require_api_key)],
 )
 
 
-@app.get("/health")
-def health_check():
-
-    settings = get_settings()
-
-    return {
-        "status": "ok",
-        "version": "0.1.0",
-        "courier_timeout_seconds": settings.courier_timeout_seconds,
-    }
-
-
-@router.post(
-    "/orders",
-    response_model=OrderResponse,
-    status_code=status.HTTP_201_CREATED,
-)
+@router.post("/orders", status_code=201)
 def create_order(
     order_data: OrderCreate,
     repository: OrderRepository = Depends(get_repository),
 ):
-
     order = repository.create_order(order_data)
 
+    response_data = OrderResponse(
+        order_id=order.order_id,
+        status=order.status,
+        total=order.total,
+    )
+
     return JSONResponse(
-        status_code=status.HTTP_201_CREATED,
-        content=OrderResponse(
-            order_id=order.order_id,
-            status=order.status,
-            total=order.total,
-        ).model_dump(mode="json"),
+        status_code=201,
+        content=response_data.model_dump(mode="json"),
         headers={
             "Location": f"/v1/orders/{order.order_id}",
         },
     )
 
 
-@router.get(
-    "/orders/{order_id}",
-    response_model=OrderResponse,
-)
+@router.get("/orders/{order_id}")
 def get_order(
     order_id: str,
     repository: OrderRepository = Depends(get_repository),
 ):
-
     order = repository.get_order(order_id)
 
-    return OrderResponse(
-        order_id=order.order_id,
-        status=order.status,
-        total=order.total,
-    )
+    return {
+        "order_id": order.order_id,
+        "status": order.status,
+        "total": str(order.total),
+    }
 
 
-@router.get(
-    "/orders",
-    response_model=list[OrderResponse],
-)
+@router.get("/orders")
 def list_orders(
     response: Response,
-    status_filter: str | None = Query(
-        default=None,
-        alias="status",
-    ),
-    limit: int = Query(
-        default=10,
-        ge=1,
-        le=100,
-    ),
-    offset: int = Query(
-        default=0,
-        ge=0,
-    ),
+    status: str | None = None,
+    limit: int = 10,
+    offset: int = 0,
     repository: OrderRepository = Depends(get_repository),
 ):
-
-    orders, total_count = repository.list_orders(
-        status=status_filter,
+    orders, total = repository.list_orders(
+        status=status,
         limit=limit,
         offset=offset,
     )
 
-    response.headers["X-Total-Count"] = str(total_count)
+    response.headers["X-Total-Count"] = str(total)
 
-    return [
-        OrderResponse(
-            order_id=order.order_id,
-            status=order.status,
-            total=order.total,
-        )
-        for order in orders
-    ]
+    return {
+        "orders": [
+            {
+                "order_id": order.order_id,
+                "status": order.status,
+                "total": str(order.total),
+            }
+            for order in orders
+        ],
+        "total": total,
+        "limit": limit,
+        "offset": offset,
+    }
 
 
-@router.delete(
-    "/orders/{order_id}",
-    status_code=status.HTTP_204_NO_CONTENT,
-)
+@router.delete("/orders/{order_id}", status_code=204)
 def cancel_order(
     order_id: str,
     repository: OrderRepository = Depends(get_repository),
 ):
-
     repository.cancel_order(order_id)
 
-    return Response(
-        status_code=status.HTTP_204_NO_CONTENT
+    return Response(status_code=204)
+
+
+@router.get("/orders/{order_id}/tracking")
+async def track_order(
+    order_id: str,
+    request: Request,
+    repository: OrderRepository = Depends(get_repository),
+):
+    # Raise OrderNotFound if this order does not exist.
+    repository.get_order(order_id)
+
+    tracking_data = await get_tracking_from_all_couriers(
+        order_id=order_id,
+        http_client=request.app.state.http_client,
+        courier_urls=settings.courier_urls,
+        semaphore=request.app.state.courier_semaphore,
+        timeout_seconds=settings.courier_timeout_seconds,
+    )
+
+    return JSONResponse(
+        status_code=200,
+        content=tracking_data,
+        headers={
+            "X-Partial-Result": str(
+                tracking_data["partial"]
+            ).lower(),
+        },
     )
 
 
