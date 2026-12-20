@@ -71,7 +71,7 @@ uvicorn tracking_api.main:app --reload --app-dir src
 - [x] M2 - Pydantic Models and Validation
 - [x] M3 - Order Endpoints
 - [x] M4 - Settings and API Key Security
-- [ ] M5 - Centralized Error Handling
+- [x] M5 - Centralized Error Handling
 - [ ] M6 - Async Courier Tracking
 - [ ] M7 - Fake Courier Server
 - [ ] M8 - Signed Webhooks
@@ -188,4 +188,55 @@ Implemented reusable FastAPI dependencies:
 
 Verified missing, invalid and valid API keys using FastAPI TestClient.
 Also verified that existing order endpoints work with valid authentication.
+
+
+## M5 – Centralized Error Handling
+
+Implemented a consistent JSON error response format across the API.
+
+### Domain Exceptions
+
+- OrderNotFound – HTTP 404
+- InvalidOrderState – HTTP 409
+
+### Exception Handlers
+
+- Custom domain exception handlers.
+- Pydantic validation error handler.
+- HTTP exception handler.
+- Unexpected exception handler.
+
+### Request ID Middleware
+
+- Generates a unique request ID for every request.
+- Adds the ID to the X-Request-ID response header.
+- Includes the same ID in error responses.
+
+### Standard Error Response
+
+```json
+{
+  "error": {
+    "code": "VALIDATION_ERROR",
+    "message": "Request validation failed",
+    "details": [
+      {
+        "field": "body.phone",
+        "issue": "String should match pattern"
+      }
+    ],
+    "request_id": "req-7f3a91"
+  }
+}
+```
+
+### Security
+
+- Internal stack traces are logged on the server.
+- Internal exception details are never exposed to API consumers.
+
+### Manual Verification
+
+Verified HTTP 401, 404, 409, 422 and 500 error responses.
+Verified request IDs in response headers and error bodies.
 
