@@ -70,7 +70,7 @@ uvicorn tracking_api.main:app --reload --app-dir src
 - [x] M1 - Minimal FastAPI Service
 - [x] M2 - Pydantic Models and Validation
 - [x] M3 - Order Endpoints
-- [ ] M4 - Settings and API Key Security
+- [x] M4 - Settings and API Key Security
 - [ ] M5 - Centralized Error Handling
 - [ ] M6 - Async Courier Tracking
 - [ ] M7 - Fake Courier Server
@@ -153,4 +153,39 @@ Verified all four order endpoints using FastAPI TestClient.
 
 Also verified HTTP 201, 200, 204, 404, 409 and 422 responses.
 
+
+## M4 – Settings, Dependency Injection and API Key Security
+
+Implemented centralized application configuration and API key authentication.
+
+### Configuration
+
+Uses pydantic-settings to load:
+
+- API_KEYS
+- COURIER_TIMEOUT_SECONDS
+- WEBHOOK_SECRET
+
+Configuration is loaded from environment variables or a local .env file.
+
+### Dependency Injection
+
+Implemented reusable FastAPI dependencies:
+
+- get_settings()
+- get_repository()
+- require_api_key()
+
+### API Security
+
+- All /v1 routes require the X-API-Key header.
+- Missing API keys return HTTP 401.
+- Invalid API keys return HTTP 401.
+- Valid API keys allow access.
+- The /health endpoint remains publicly accessible.
+
+### Manual Verification
+
+Verified missing, invalid and valid API keys using FastAPI TestClient.
+Also verified that existing order endpoints work with valid authentication.
 
