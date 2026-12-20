@@ -68,7 +68,7 @@ uvicorn tracking_api.main:app --reload --app-dir src
 ## Milestone Progress
 
 - [x] M1 - Minimal FastAPI Service
-- [ ] M2 - Pydantic Models and Validation
+- [x] M2 - Pydantic Models and Validation
 - [ ] M3 - Order Endpoints
 - [ ] M4 - Settings and API Key Security
 - [ ] M5 - Centralized Error Handling
@@ -77,3 +77,42 @@ uvicorn tracking_api.main:app --reload --app-dir src
 - [ ] M8 - Signed Webhooks
 - [ ] M9 - API Verification
 - [ ] M10 - Request IDs, Logging and Docker
+
+
+
+## M2 – Pydantic Models and Validation
+
+Implemented Pydantic models for validating incoming order data.
+
+### Models
+
+- Address
+- OrderItem
+- OrderCreate
+
+### Validation Rules
+
+- Customer name must contain 2–60 characters.
+- Phone must be a valid 10-digit Indian mobile number.
+- Address line must contain 3–120 characters.
+- City must contain at least 2 characters.
+- Pincode must be a valid six-digit Indian pincode.
+- Each item quantity must be between 1 and 20.
+- Unit price must be greater than zero with up to 2 decimal places.
+- At least one item is required.
+- Payment mode must be PREPAID or COD.
+
+### Payment Validation
+
+**COD**
+- COD amount is mandatory.
+- COD amount must equal the calculated order total.
+
+**PREPAID**
+- COD amount must be absent.
+
+### Manual Verification
+
+Executed manual Python verification for valid and invalid order data using Pydantic ValidationError.
+
+No pytest was used.
