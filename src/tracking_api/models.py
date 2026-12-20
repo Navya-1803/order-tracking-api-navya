@@ -2,7 +2,11 @@
 from decimal import Decimal
 from typing import Literal
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import (
+    BaseModel,
+    Field,
+    model_validator,
+)
 
 
 class Address(BaseModel):
@@ -39,7 +43,7 @@ class OrderItem(BaseModel):
 
 
 class OrderCreate(BaseModel):
-    """Represents the request body for creating an order."""
+    """Request model for creating an order."""
 
     customer_name: str = Field(
         min_length=2,
@@ -62,9 +66,6 @@ class OrderCreate(BaseModel):
 
     @model_validator(mode="after")
     def validate_payment_details(self):
-        """
-        Validate COD and PREPAID payment rules.
-        """
 
         order_total = sum(
             (
@@ -94,3 +95,37 @@ class OrderCreate(BaseModel):
                 )
 
         return self
+
+
+class OrderResponse(BaseModel):
+    """
+    Public response model.
+
+    Only these fields will be returned to API consumers.
+    """
+
+    order_id: str
+    status: str
+    total: Decimal
+
+
+class OrderRecord(BaseModel):
+    """
+    Internal representation of an order.
+
+    These fields are used by the repository and are
+    not exposed through the public response model.
+    """
+
+    order_id: str
+    customer_name: str
+    phone: str
+    address: Address
+    items: list[OrderItem]
+    payment_mode: Literal["PREPAID", "COD"]
+    cod_amount: Decimal | None
+    total: Decimal
+    status: str = "CREATED"
+    shipment_in_transit: bool = False
+
+
