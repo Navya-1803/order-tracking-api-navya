@@ -2,6 +2,7 @@ import asyncio
 from contextlib import asynccontextmanager
 
 import httpx
+import requests
 
 from fastapi import APIRouter, Depends, FastAPI, Request, Response
 from fastapi.responses import JSONResponse
@@ -28,8 +29,10 @@ settings = get_settings()
 @asynccontextmanager
 async def lifespan(app: FastAPI):
 
+    # One shared asynchronous HTTP client.
     app.state.http_client = httpx.AsyncClient()
 
+    # Limit concurrent courier requests.
     app.state.courier_semaphore = asyncio.Semaphore(
         settings.max_concurrent_courier_requests
     )
@@ -45,9 +48,10 @@ app = FastAPI(
         "An API that integrates multiple courier services "
         "to provide unified order tracking."
     ),
-    version="0.6.0",
+    version="0.7.0",
     lifespan=lifespan,
 )
+
 
 app.state.repository = OrderRepository()
 
@@ -56,11 +60,12 @@ app.middleware("http")(request_id_middleware)
 register_exception_handlers(app)
 
 
+# Public health endpoint.
 @app.get("/health")
 def health_check():
     return {
         "status": "ok",
-        "version": "0.6.0",
+        "version": "0.7.0",
     }
 
 
@@ -147,13 +152,13 @@ def cancel_order(
     return Response(status_code=204)
 
 
+# M6: Native asynchronous tracking endpoint.
 @router.get("/orders/{order_id}/tracking")
 async def track_order(
     order_id: str,
     request: Request,
     repository: OrderRepository = Depends(get_repository),
 ):
-    # Raise OrderNotFound if this order does not exist.
     repository.get_order(order_id)
 
     tracking_data = await get_tracking_from_all_couriers(
@@ -173,6 +178,173 @@ async def track_order(
             ).lower(),
         },
     )
+
+
+# --------------------------------------------------
+# M7: Blocking trap demonstration
+# --------------------------------------------------
+
+def synchronous_courier_call(
+    courier_name: str,
+    courier_url: str,
+    order_id: str,
+):
+    """
+    Synchronous HTTP request.
+
+    This uses requests, which blocks the thread
+    until the courier responds.
+    """
+
+    response = requests.get(
+        courier_url,
+        params={"order_id": order_id},
+        timeout=settings.courier_timeout_seconds,
+    )
+
+    response.raise_for_status()
+
+    data = response.json()
+
+    return {
+        "courier": courier_name,
+        "status": data["status"],
+        "last_update": data["last_update"],
+    }
+
+
+def synchronous_tracking_all(order_id: str):
+    """
+    Calls all three couriers sequentially.
+
+    Each requests.get() blocks until it completes.
+    """
+
+    results = []
+
+    for courier_name, courier_url in settings.courier_urls.items():
+
+        result = synchronous_courier_call(
+            courier_name,
+            courier_url,
+            order_id,
+        )
+
+        results.append(result)
+
+    return results
+
+
+async def asynchronous_tracking_all(
+    order_id: str,
+    http_client: httpx.AsyncClient,
+):
+    """
+    Calls all three couriers concurrently
+    using native asynchronous HTTP requests.
+    """
+
+    async def fetch(courier_name, courier_url):
+
+        response = await http_client.get(
+            courier_url,
+            params={"order_id": order_id},
+            timeout=settings.courier_timeout_seconds,
+        )
+
+        response.raise_for_status()
+
+        data = response.json()
+
+        return {
+            "courier": courier_name,
+            "status": data["status"],
+            "last_update": data["last_update"],
+        }
+
+    tasks = [
+        fetch(courier_name, courier_url)
+        for courier_name, courier_url in settings.courier_urls.items()
+    ]
+
+    return await asyncio.gather(*tasks)
+
+
+@router.get("/orders/{order_id}/tracking/benchmark/sync")
+async def benchmark_sync(
+    order_id: str,
+    repository: OrderRepository = Depends(get_repository),
+):
+    """
+    Demonstrates the blocking trap.
+
+    This is intentionally a synchronous requests call
+    inside an async endpoint.
+    """
+
+    repository.get_order(order_id)
+
+    results = synchronous_tracking_all(order_id)
+
+    return {
+        "mode": "sync",
+        "description": "Synchronous requests inside async def",
+        "order_id": order_id,
+        "results": results,
+    }
+
+
+@router.get("/orders/{order_id}/tracking/benchmark/thread")
+async def benchmark_thread(
+    order_id: str,
+    repository: OrderRepository = Depends(get_repository),
+):
+    """
+    Runs the synchronous requests calls in a worker thread.
+
+    The event loop remains free to handle other requests.
+    """
+
+    repository.get_order(order_id)
+
+    results = await asyncio.to_thread(
+        synchronous_tracking_all,
+        order_id,
+    )
+
+    return {
+        "mode": "thread",
+        "description": "Synchronous requests using asyncio.to_thread",
+        "order_id": order_id,
+        "results": results,
+    }
+
+
+@router.get("/orders/{order_id}/tracking/benchmark/async")
+async def benchmark_async(
+    order_id: str,
+    request: Request,
+    repository: OrderRepository = Depends(get_repository),
+):
+    """
+    Uses native asynchronous HTTP requests.
+
+    All courier requests run concurrently.
+    """
+
+    repository.get_order(order_id)
+
+    results = await asynchronous_tracking_all(
+        order_id,
+        request.app.state.http_client,
+    )
+
+    return {
+        "mode": "async",
+        "description": "Native httpx.AsyncClient",
+        "order_id": order_id,
+        "results": results,
+    }
 
 
 app.include_router(router)
