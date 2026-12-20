@@ -69,7 +69,7 @@ uvicorn tracking_api.main:app --reload --app-dir src
 
 - [x] M1 - Minimal FastAPI Service
 - [x] M2 - Pydantic Models and Validation
-- [ ] M3 - Order Endpoints
+- [x] M3 - Order Endpoints
 - [ ] M4 - Settings and API Key Security
 - [ ] M5 - Centralized Error Handling
 - [ ] M6 - Async Courier Tracking
@@ -116,3 +116,41 @@ Implemented Pydantic models for validating incoming order data.
 Executed manual Python verification for valid and invalid order data using Pydantic ValidationError.
 
 No pytest was used.
+
+
+
+## M3 – Order Endpoints
+
+Implemented the core order management endpoints using FastAPI.
+
+### Endpoints
+
+| Method | Endpoint | Purpose | Status |
+|---|---|---|---|
+| POST | /v1/orders | Create order | 201 |
+| GET | /v1/orders/{order_id} | Get order | 200 |
+| GET | /v1/orders | List orders | 200 |
+| DELETE | /v1/orders/{order_id} | Cancel order | 204 |
+
+### Features
+
+- Implemented an in-memory order repository.
+- Generated unique sequential order IDs.
+- Calculated order totals using Decimal.
+- Implemented order retrieval.
+- Added status filtering.
+- Added limit and offset pagination.
+- Added X-Total-Count response header.
+- Added Location header during order creation.
+- Used response_model to control public response fields.
+- Returned HTTP 404 for unknown orders.
+- Returned HTTP 409 when cancelling an order with a shipment in transit.
+- Returned HTTP 204 with an empty response body for successful cancellation.
+
+### Manual Verification
+
+Verified all four order endpoints using FastAPI TestClient.
+
+Also verified HTTP 201, 200, 204, 404, 409 and 422 responses.
+
+
