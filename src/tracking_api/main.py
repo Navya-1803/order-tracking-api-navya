@@ -1,21 +1,23 @@
-from decimal import Decimal
-from fastapi.responses import JSONResponse
 
 from fastapi import (
     APIRouter,
     Depends,
     FastAPI,
-    HTTPException,
     Query,
     Response,
     status,
 )
+from fastapi.responses import JSONResponse
 
 from tracking_api.config import get_settings
 from tracking_api.deps import (
     get_repository,
     require_api_key,
 )
+from tracking_api.error_handlers import (
+    register_exception_handlers,
+)
+from tracking_api.middleware import request_id_middleware
 from tracking_api.models import (
     OrderCreate,
     OrderResponse,
@@ -32,10 +34,20 @@ app = FastAPI(
     version="0.1.0",
 )
 
-# Create one shared repository for the application.
+
+# Application-wide repository.
 app.state.repository = OrderRepository()
 
-# Every endpoint registered on this router requires an API key.
+
+# Register request ID middleware.
+app.middleware("http")(request_id_middleware)
+
+
+# Register centralized exception handlers.
+register_exception_handlers(app)
+
+
+# Protect all versioned endpoints with API key authentication.
 router = APIRouter(
     prefix="/v1",
     dependencies=[Depends(require_api_key)],
@@ -44,7 +56,6 @@ router = APIRouter(
 
 @app.get("/health")
 def health_check():
-    """Check whether the API service is running."""
 
     settings = get_settings()
 
@@ -90,12 +101,6 @@ def get_order(
 ):
 
     order = repository.get_order(order_id)
-
-    if order is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Order not found",
-        )
 
     return OrderResponse(
         order_id=order.order_id,
@@ -153,20 +158,6 @@ def cancel_order(
     repository: OrderRepository = Depends(get_repository),
 ):
 
-    order = repository.get_order(order_id)
-
-    if order is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Order not found",
-        )
-
-    if order.shipment_in_transit:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="Cannot cancel an order with a shipment in transit",
-        )
-
     repository.cancel_order(order_id)
 
     return Response(
@@ -174,28 +165,4 @@ def cancel_order(
     )
 
 
-# Register all protected order endpoints.
 app.include_router(router)
-
-
-# Small helper for returning the create-order Location header.
-from decimal import Decimal
-from fastapi.responses import JSONResponse
-
-
-def ResponseWithLocation(
-    order_id: str,
-    status_value: str,
-    total: Decimal,
-):
-    return JSONResponse(
-        status_code=status.HTTP_201_CREATED,
-        content=OrderResponse(
-            order_id=order_id,
-            status=status_value,
-            total=total,
-        ).model_dump(mode="json"),
-        headers={
-            "Location": f"/v1/orders/{order_id}",
-        },
-    )

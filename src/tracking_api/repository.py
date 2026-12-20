@@ -6,23 +6,26 @@ from tracking_api.models import (
     OrderRecord,
 )
 
+from tracking_api.exceptions import (
+    OrderNotFound,
+    InvalidOrderState,
+)
+
 
 class OrderRepository:
-    """
-    In-memory repository for storing orders.
-
-    Orders are stored in a dictionary.
-    """
+    """In-memory repository for storing orders."""
 
     def __init__(self):
         self.orders: dict[str, OrderRecord] = {}
         self.next_order_number = 1001
 
-    def create_order(self, order_data: OrderCreate) -> OrderRecord:
+    def create_order(
+        self,
+        order_data: OrderCreate,
+    ) -> OrderRecord:
         """Create and store a new order."""
 
         order_id = f"ORD-{self.next_order_number}"
-
         self.next_order_number += 1
 
         total = sum(
@@ -50,10 +53,15 @@ class OrderRepository:
 
         return order
 
-    def get_order(self, order_id: str) -> OrderRecord | None:
-        """Retrieve an order using its ID."""
+    def get_order(self, order_id: str) -> OrderRecord:
+        """Retrieve an order or raise OrderNotFound."""
 
-        return self.orders.get(order_id)
+        order = self.orders.get(order_id)
+
+        if order is None:
+            raise OrderNotFound(order_id)
+
+        return order
 
     def list_orders(
         self,
@@ -80,23 +88,14 @@ class OrderRepository:
 
         return paginated_orders, total_count
 
-    def cancel_order(self, order_id: str) -> bool:
-        """
-        Cancel an order.
-
-        Returns False if the order has a shipment in transit.
-        """
+    def cancel_order(self, order_id: str) -> None:
+        """Cancel an order or raise a domain exception."""
 
         order = self.get_order(order_id)
 
-        if order is None:
-            return False
-
         if order.shipment_in_transit:
-            raise ValueError(
+            raise InvalidOrderState(
                 "Cannot cancel an order with a shipment in transit"
             )
 
         order.status = "CANCELLED"
-
-        return True
