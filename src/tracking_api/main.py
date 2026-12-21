@@ -2,6 +2,9 @@
 import asyncio
 from contextlib import asynccontextmanager
 
+from tracking_api.logging_config import configure_logging
+from tracking_api.middleware import RequestContextMiddleware
+
 import httpx
 import requests
 
@@ -28,7 +31,7 @@ from tracking_api.deps import (
 from tracking_api.error_handlers import (
     register_exception_handlers,
 )
-from tracking_api.middleware import request_id_middleware
+from tracking_api.middleware import RequestContextMiddleware
 from tracking_api.models import (
     OrderCreate,
     OrderResponse,
@@ -81,9 +84,13 @@ app = FastAPI(
 
 app.state.repository = OrderRepository()
 
-app.middleware("http")(request_id_middleware)
+app.add_middleware(RequestContextMiddleware)
 
 register_exception_handlers(app)
+
+configure_logging()
+
+app.add_middleware(RequestContextMiddleware)
 
 
 # --------------------------------------------------
@@ -95,6 +102,13 @@ def health_check():
     return {
         "status": "ok",
         "version": "0.8.0",
+    }
+
+@app.get("/ready", tags=["Health"])
+async def readiness_check():
+    return {
+        "status": "ready",
+        "service": "Unified Order Tracking API",
     }
 
 
