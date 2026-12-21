@@ -73,10 +73,10 @@ uvicorn tracking_api.main:app --reload --app-dir src
 - [x] M4 - Settings and API Key Security
 - [x] M5 - Centralized Error Handling
 - [x] M6 - Async Courier Tracking
-- [ ] M7 - Fake Courier Server
-- [ ] M8 - Signed Webhooks
-- [ ] M9 - API Verification
-- [ ] M10 - Request IDs, Logging and Docker
+- [x] M7 - Fake Courier Server
+- [x] M8 - Signed Webhooks
+- [x] M9 - API Verification
+- [x] M10 - Request IDs, Logging and Docker
 
 
 
@@ -295,3 +295,33 @@ Verified:
 - Partial results.
 - Courier timeout handling.
 - X-Partial-Result header.
+
+## Request Tracking and Logging
+
+The API supports request-level tracing through the X-Request-ID header.
+
+- Accepts an incoming X-Request-ID.
+- Generates a request ID when one is not provided.
+- Includes request IDs in response headers and error responses.
+- Logs request method, path, status code and processing time.
+- Returns request processing time through X-Process-Time-ms.
+
+## Health and Readiness
+
+- GET /health: Checks whether the API is running.
+- GET /ready: Checks whether the API is ready to receive requests.
+
+## Docker
+
+Build the image:
+
+docker build -t order-tracking-api:v1.0.0 .
+
+Run the container:
+
+docker run --rm -p 8000:8000 order-tracking-api:v1.0.0
+
+Check the API:
+
+curl http://localhost:8000/health
+curl http://localhost:8000/ready
