@@ -1,39 +1,36 @@
-
 from decimal import Decimal
 
+from tracking_api.exceptions import (
+    InvalidOrderState,
+    OrderNotFound,
+)
 from tracking_api.models import (
     OrderCreate,
     OrderRecord,
-)
-
-from tracking_api.exceptions import (
-    OrderNotFound,
-    InvalidOrderState,
+    WebhookEvent,
 )
 
 
 class OrderRepository:
-    """In-memory repository for storing orders."""
 
     def __init__(self):
         self.orders: dict[str, OrderRecord] = {}
         self.next_order_number = 1001
 
+        self.processed_event_ids: set[str] = set()
+        self.pending_event_ids: set[str] = set()
+
     def create_order(
         self,
         order_data: OrderCreate,
     ) -> OrderRecord:
-        """Create and store a new order."""
 
         order_id = f"ORD-{self.next_order_number}"
-        self.next_order_number += 1
+        awb = f"FS{self.next_order_number:09d}"
 
         total = sum(
-            (
-                item.qty * item.unit_price
-                for item in order_data.items
-            ),
-            Decimal("0.00"),
+            item.qty * item.unit_price
+            for item in order_data.items
         )
 
         order = OrderRecord(
@@ -44,17 +41,21 @@ class OrderRepository:
             items=order_data.items,
             payment_mode=order_data.payment_mode,
             cod_amount=order_data.cod_amount,
-            total=total,
+            total=Decimal(str(total)),
             status="CREATED",
             shipment_in_transit=False,
+            awb=awb,
         )
 
         self.orders[order_id] = order
+        self.next_order_number += 1
 
         return order
 
-    def get_order(self, order_id: str) -> OrderRecord:
-        """Retrieve an order or raise OrderNotFound."""
+    def get_order(
+        self,
+        order_id: str,
+    ) -> OrderRecord:
 
         order = self.orders.get(order_id)
 
@@ -68,34 +69,135 @@ class OrderRepository:
         status: str | None = None,
         limit: int = 10,
         offset: int = 0,
-    ) -> tuple[list[OrderRecord], int]:
-        """Return filtered and paginated orders."""
+    ):
 
-        all_orders = list(self.orders.values())
+        orders = list(self.orders.values())
 
-        if status is not None:
-            all_orders = [
+        if status:
+            orders = [
                 order
-                for order in all_orders
+                for order in orders
                 if order.status == status
             ]
 
-        total_count = len(all_orders)
+        total = len(orders)
 
-        paginated_orders = all_orders[
-            offset:offset + limit
-        ]
+        return orders[offset:offset + limit], total
 
-        return paginated_orders, total_count
-
-    def cancel_order(self, order_id: str) -> None:
-        """Cancel an order or raise a domain exception."""
+    def cancel_order(
+        self,
+        order_id: str,
+    ) -> OrderRecord:
 
         order = self.get_order(order_id)
 
         if order.shipment_in_transit:
             raise InvalidOrderState(
-                "Cannot cancel an order with a shipment in transit"
+                "Cannot cancel an order after shipment is in transit"
+            )
+
+        if order.status in {"DELIVERED", "CANCELLED"}:
+            raise InvalidOrderState(
+                f"Cannot cancel an order with status {order.status}"
             )
 
         order.status = "CANCELLED"
+
+        return order
+
+    def get_order_by_awb(
+        self,
+        awb: str,
+    ) -> OrderRecord | None:
+
+        for order in self.orders.values():
+
+            if order.awb == awb:
+                return order
+
+        return None
+
+    def has_processed_event(
+        self,
+        event_id: str,
+    ) -> bool:
+
+        return event_id in self.processed_event_ids
+
+    def reserve_event_id(
+        self,
+        event_id: str,
+    ) -> bool:
+        """
+        Reserve an event ID before background processing.
+
+        Returns False if the event has already been processed
+        or is currently pending.
+        """
+
+        if (
+            event_id in self.processed_event_ids
+            or event_id in self.pending_event_ids
+        ):
+            return False
+
+        self.pending_event_ids.add(event_id)
+
+        return True
+
+    def mark_event_processed(
+        self,
+        event_id: str,
+    ) -> None:
+
+        self.pending_event_ids.discard(event_id)
+        self.processed_event_ids.add(event_id)
+
+    def release_event_id(
+        self,
+        event_id: str,
+    ) -> None:
+
+        self.pending_event_ids.discard(event_id)
+
+    def apply_webhook_event(
+        self,
+        event: WebhookEvent,
+    ) -> bool:
+
+        if self.has_processed_event(event.event_id):
+            return False
+
+        order = self.get_order_by_awb(event.awb)
+
+        if order is None:
+            self.release_event_id(event.event_id)
+            return False
+
+        order.status = event.status
+        order.last_update = event.occurred_at
+
+        if event.status in {
+            "PICKED_UP",
+            "IN_TRANSIT",
+            "OUT_FOR_DELIVERY",
+            "DELIVERED",
+        }:
+            order.shipment_in_transit = True
+
+        elif event.status == "CANCELLED":
+            order.shipment_in_transit = False
+
+        self.mark_event_processed(event.event_id)
+
+        return True
+
+    def reserve_event_id(self, event_id: str) -> bool:
+        if (
+            event_id in self.processed_event_ids
+            or event_id in self.pending_event_ids
+        ):
+            return False
+
+        self.pending_event_ids.add(event_id)
+        return True
