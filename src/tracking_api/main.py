@@ -1,10 +1,20 @@
+
 import asyncio
 from contextlib import asynccontextmanager
 
 import httpx
 import requests
 
-from fastapi import APIRouter, Depends, FastAPI, Request, Response
+from fastapi import (
+    APIRouter,
+    BackgroundTasks,
+    Depends,
+    FastAPI,
+    Header,
+    HTTPException,
+    Request,
+    Response,
+)
 from fastapi.responses import JSONResponse
 
 from tracking_api.config import get_settings
@@ -19,20 +29,33 @@ from tracking_api.error_handlers import (
     register_exception_handlers,
 )
 from tracking_api.middleware import request_id_middleware
-from tracking_api.models import OrderCreate, OrderResponse
+from tracking_api.models import (
+    OrderCreate,
+    OrderResponse,
+    WebhookEvent,
+)
 from tracking_api.repository import OrderRepository
+from tracking_api.webhook_service import (
+    process_courier_webhook,
+    verify_webhook_signature,
+)
 
+
+# --------------------------------------------------
+# Application settings
+# --------------------------------------------------
 
 settings = get_settings()
 
 
+# --------------------------------------------------
+# Application lifespan
+# --------------------------------------------------
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-
-    # One shared asynchronous HTTP client.
     app.state.http_client = httpx.AsyncClient()
 
-    # Limit concurrent courier requests.
     app.state.courier_semaphore = asyncio.Semaphore(
         settings.max_concurrent_courier_requests
     )
@@ -42,16 +65,19 @@ async def lifespan(app: FastAPI):
     await app.state.http_client.aclose()
 
 
+# --------------------------------------------------
+# FastAPI application
+# --------------------------------------------------
+
 app = FastAPI(
     title="Unified Order Tracking API",
     description=(
         "An API that integrates multiple courier services "
         "to provide unified order tracking."
     ),
-    version="0.7.0",
+    version="0.8.0",
     lifespan=lifespan,
 )
-
 
 app.state.repository = OrderRepository()
 
@@ -60,20 +86,31 @@ app.middleware("http")(request_id_middleware)
 register_exception_handlers(app)
 
 
-# Public health endpoint.
+# --------------------------------------------------
+# Public health endpoint
+# --------------------------------------------------
+
 @app.get("/health")
 def health_check():
     return {
         "status": "ok",
-        "version": "0.7.0",
+        "version": "0.8.0",
     }
 
+
+# --------------------------------------------------
+# Protected order API
+# --------------------------------------------------
 
 router = APIRouter(
     prefix="/v1",
     dependencies=[Depends(require_api_key)],
 )
 
+
+# --------------------------------------------------
+# Create order
+# --------------------------------------------------
 
 @router.post("/orders", status_code=201)
 def create_order(
@@ -86,6 +123,7 @@ def create_order(
         order_id=order.order_id,
         status=order.status,
         total=order.total,
+        awb=order.awb,
     )
 
     return JSONResponse(
@@ -96,6 +134,10 @@ def create_order(
         },
     )
 
+
+# --------------------------------------------------
+# Get individual order
+# --------------------------------------------------
 
 @router.get("/orders/{order_id}")
 def get_order(
@@ -108,8 +150,18 @@ def get_order(
         "order_id": order.order_id,
         "status": order.status,
         "total": str(order.total),
+        "awb": order.awb,
+        "last_update": (
+            order.last_update.isoformat()
+            if order.last_update
+            else None
+        ),
     }
 
+
+# --------------------------------------------------
+# List orders
+# --------------------------------------------------
 
 @router.get("/orders")
 def list_orders(
@@ -133,6 +185,7 @@ def list_orders(
                 "order_id": order.order_id,
                 "status": order.status,
                 "total": str(order.total),
+                "awb": order.awb,
             }
             for order in orders
         ],
@@ -141,6 +194,10 @@ def list_orders(
         "offset": offset,
     }
 
+
+# --------------------------------------------------
+# Cancel order
+# --------------------------------------------------
 
 @router.delete("/orders/{order_id}", status_code=204)
 def cancel_order(
@@ -152,7 +209,10 @@ def cancel_order(
     return Response(status_code=204)
 
 
-# M6: Native asynchronous tracking endpoint.
+# --------------------------------------------------
+# M6: Native asynchronous tracking
+# --------------------------------------------------
+
 @router.get("/orders/{order_id}/tracking")
 async def track_order(
     order_id: str,
@@ -189,13 +249,6 @@ def synchronous_courier_call(
     courier_url: str,
     order_id: str,
 ):
-    """
-    Synchronous HTTP request.
-
-    This uses requests, which blocks the thread
-    until the courier responds.
-    """
-
     response = requests.get(
         courier_url,
         params={"order_id": order_id},
@@ -214,16 +267,9 @@ def synchronous_courier_call(
 
 
 def synchronous_tracking_all(order_id: str):
-    """
-    Calls all three couriers sequentially.
-
-    Each requests.get() blocks until it completes.
-    """
-
     results = []
 
     for courier_name, courier_url in settings.courier_urls.items():
-
         result = synchronous_courier_call(
             courier_name,
             courier_url,
@@ -239,13 +285,7 @@ async def asynchronous_tracking_all(
     order_id: str,
     http_client: httpx.AsyncClient,
 ):
-    """
-    Calls all three couriers concurrently
-    using native asynchronous HTTP requests.
-    """
-
     async def fetch(courier_name, courier_url):
-
         response = await http_client.get(
             courier_url,
             params={"order_id": order_id},
@@ -275,13 +315,6 @@ async def benchmark_sync(
     order_id: str,
     repository: OrderRepository = Depends(get_repository),
 ):
-    """
-    Demonstrates the blocking trap.
-
-    This is intentionally a synchronous requests call
-    inside an async endpoint.
-    """
-
     repository.get_order(order_id)
 
     results = synchronous_tracking_all(order_id)
@@ -299,12 +332,6 @@ async def benchmark_thread(
     order_id: str,
     repository: OrderRepository = Depends(get_repository),
 ):
-    """
-    Runs the synchronous requests calls in a worker thread.
-
-    The event loop remains free to handle other requests.
-    """
-
     repository.get_order(order_id)
 
     results = await asyncio.to_thread(
@@ -326,12 +353,6 @@ async def benchmark_async(
     request: Request,
     repository: OrderRepository = Depends(get_repository),
 ):
-    """
-    Uses native asynchronous HTTP requests.
-
-    All courier requests run concurrently.
-    """
-
     repository.get_order(order_id)
 
     results = await asynchronous_tracking_all(
@@ -346,5 +367,97 @@ async def benchmark_async(
         "results": results,
     }
 
+
+# --------------------------------------------------
+# M8: Signed courier webhook
+# --------------------------------------------------
+
+@app.post(
+    "/v1/webhooks/courier",
+    status_code=202,
+)
+async def receive_courier_webhook(
+    event: WebhookEvent,
+    background_tasks: BackgroundTasks,
+    request: Request,
+    x_signature: str | None = Header(
+        default=None,
+        alias="X-Signature",
+    ),
+):
+    """
+    Receive and process a signed courier webhook.
+
+    1. Read the original request body.
+    2. Verify its HMAC-SHA256 signature.
+    3. Check whether the event is a duplicate.
+    4. Reserve the event ID.
+    5. Schedule background processing.
+    6. Return HTTP 202 Accepted.
+    """
+
+    # Step 1: Read the exact raw request body.
+    raw_body = await request.body()
+
+    # Step 2: Verify the signature.
+    valid_signature = verify_webhook_signature(
+        raw_body=raw_body,
+        signature=x_signature,
+        webhook_secret=settings.webhook_secret,
+    )
+
+    if not valid_signature:
+        raise HTTPException(
+            status_code=401,
+            detail="Invalid or missing webhook signature",
+        )
+
+    repository = request.app.state.repository
+
+    # Step 3: Check whether this event was already processed.
+    if event.event_id in repository.processed_event_ids:
+        return JSONResponse(
+            status_code=202,
+            content={
+                "accepted": True,
+                "duplicate": True,
+            },
+        )
+
+    # Step 4: Reserve the event ID.
+    # This prevents the same event from being scheduled twice.
+    reserved = repository.reserve_event_id(event.event_id)
+
+    if not reserved:
+        return JSONResponse(
+            status_code=202,
+            content={
+                "accepted": True,
+                "duplicate": True,
+            },
+        )
+
+    # Step 5: Schedule background processing.
+    background_tasks.add_task(
+        process_courier_webhook,
+        event,
+        repository,
+    )
+
+    # Step 6: Return HTTP 202 and attach background tasks.
+    # Attaching background_tasks is essential when returning
+    # a manually constructed JSONResponse.
+    return JSONResponse(
+        status_code=202,
+        content={
+            "accepted": True,
+        },
+        background=background_tasks,
+    )
+
+
+# --------------------------------------------------
+# Register protected API routes
+# --------------------------------------------------
 
 app.include_router(router)
